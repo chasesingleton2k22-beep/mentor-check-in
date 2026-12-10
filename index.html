@@ -90,6 +90,7 @@ html, body { margin: 0; padding: 0; height: 100%; font-family: 'Segoe UI', Arial
 .hire-avatar.plant-p2 { background: linear-gradient(160deg, var(--p2-light), var(--p2)); color: var(--navy); }
 .hire-card-body { flex: 1; min-width: 0; }
 .hire-name { font-size: 1.08rem; font-weight: bold; color: var(--text-light); }
+.hire-dept { font-size: 0.8rem; color: #b9c4d8; margin-top: 1px; }
 .hire-meta-row { display: flex; align-items: center; gap: 6px; margin-top: 4px; flex-wrap: wrap; }
 .status-badge { font-size: 0.72rem; font-weight: bold; border-radius: 6px; padding: 2px 8px; }
 .status-badge.not_started { background: rgba(90,106,138,0.4); color: #c9d4ea; }
@@ -424,8 +425,8 @@ const Store = {
     let parsed = null;
     try { parsed = JSON.parse(localStorage.getItem(STORAGE_KEY)); } catch (e) {}
     this._data = parsed && typeof parsed === 'object'
-      ? Object.assign({ newHires: [], responses: {}, mentorName: '', currentPlant: null, pins: {} }, parsed)
-      : { newHires: [], responses: {}, mentorName: '', currentPlant: null, pins: {} };
+      ? Object.assign({ newHires: [], responses: {}, mentorName: '', currentPlant: null, pins: {}, seeded: {} }, parsed)
+      : { newHires: [], responses: {}, mentorName: '', currentPlant: null, pins: {}, seeded: {} };
     return this._data;
   },
   save() { localStorage.setItem(STORAGE_KEY, JSON.stringify(this._data)); },
@@ -436,6 +437,13 @@ const Store = {
     const data = this.load();
     data.pins = data.pins || {};
     data.pins[plant] = pin;
+    this.save();
+  },
+  hasSeeded(rosterId) { return !!(this.load().seeded || {})[rosterId]; },
+  markSeeded(rosterId) {
+    const data = this.load();
+    data.seeded = data.seeded || {};
+    data.seeded[rosterId] = true;
     this.save();
   },
   getNewHires() { return this.load().newHires; },
@@ -576,6 +584,47 @@ function restoreScreen(state) {
 
 window.addEventListener('popstate', e => restoreScreen(e.state));
 
+/* ---------- Baked-in rosters ----------
+   New-hire lists shipped with the app. Each one is added to its plant's
+   current month the first time that plant is unlocked on a device, then
+   marked as seeded so deleting or clearing hires never brings them back. */
+const BAKED_ROSTERS = [
+  { id: 'p2-2026-12-10', plant: 'P2', hires: [
+    { name: 'CHEESEMAN, ALLEN', dept: 'Bucket Fabrication' },
+    { name: 'BEVERLY, DALLAS', dept: 'Bucket Fabrication' },
+    { name: 'CULVERHOUSE, BRITTANY N', dept: 'Machine Shop' },
+    { name: 'BRADFORD, CHRISTOPHER', dept: 'Bucket Fabrication' },
+    { name: 'HOLLAND, TREY', dept: 'Bucket Fabrication' },
+    { name: 'SCHRADER, THEODORE', dept: 'Bucket Fabrication' },
+    { name: 'LAUGHRIDGE, COLIN', dept: 'Bucket Fabrication' },
+    { name: 'WILLEY, JAMES', dept: 'Burn' },
+    { name: 'HALL, JAMES W', dept: 'Burn' },
+    { name: 'ACKLIN, ANTHONY', dept: 'Bucket Fabrication' },
+  ] },
+];
+
+function applyBakedRosters(plant) {
+  const cohortKey = currentCohortKey();
+  let added = 0;
+  BAKED_ROSTERS.filter(r => r.plant === plant && !Store.hasSeeded(r.id)).forEach(roster => {
+    roster.hires.forEach(h => {
+      const existing = Store.getNewHires().find(x =>
+        x.plant === plant && x.cohortKey === cohortKey && x.name.toLowerCase() === h.name.toLowerCase());
+      if (existing) {
+        if (!existing.dept) Store.updateNewHire(existing.id, { dept: h.dept });
+        return;
+      }
+      Store.addNewHire({
+        id: uid(), name: h.name, dept: h.dept, plant, cohortKey,
+        dateAdded: new Date().toISOString(), status: 'not_started',
+      });
+      added++;
+    });
+    Store.markSeeded(roster.id);
+  });
+  return added;
+}
+
 /* ---------- Plant gate ----------
    Each device "belongs" to one plant at a time (Store.currentPlant), picked
    once and remembered. Everything else in the app queries only that
@@ -626,9 +675,11 @@ function enterPlant(plant) {
   document.getElementById('dash-plant-name').textContent = plantLabel(plant);
   pill.classList.remove('plant-p1', 'plant-p2');
   pill.classList.add('plant-' + plant.toLowerCase());
+  const seededCount = applyBakedRosters(plant);
   renderDashboard();
   showScreen('screen-dashboard');
   history.replaceState({ screen: 'screen-dashboard' }, '', location.pathname);
+  if (seededCount > 0) showToast('Added ' + seededCount + ' new hires to ' + plantLabel(plant));
 }
 
 document.getElementById('btn-select-p1').addEventListener('click', () => selectPlant('P1'));
@@ -671,6 +722,10 @@ function showToast(msg, type) {
 
 /* ---------- Dashboard ---------- */
 let dashSearchTerm = '';
+
+function hireSubtitle(h) {
+  return plantLabel(h.plant) + (h.dept ? ' · ' + h.dept : '') + ' · ' + cohortLabel(h.cohortKey);
+}
 
 function initials(name) {
   const trimmed = (name || '').trim();
@@ -743,6 +798,7 @@ function buildHireCardHtml(h, opts) {
       <div class="hire-avatar plant-${h.plant.toLowerCase()}">${escapeHtml(initials(h.name))}</div>
       <div class="hire-card-body">
         <div class="hire-name">${escapeHtml(h.name)}</div>
+        ${h.dept ? `<div class="hire-dept">${escapeHtml(h.dept)}</div>` : ''}
         <div class="hire-meta-row">
           <span class="status-badge ${h.status}">${statusText}</span>
           ${flagged ? '<span class="flag-badge">⚠ Follow up</span>' : ''}
@@ -810,7 +866,7 @@ function emptyResponse() {
 function renderSurveyScreenContent(hire) {
   currentSurveyHireId = hire.id;
   document.getElementById('survey-name-label').textContent = hire.name;
-  document.getElementById('survey-plant-label').textContent = (hire.plant === 'P1' ? 'Plant 1' : 'Plant 2') + ' · ' + cohortLabel(hire.cohortKey);
+  document.getElementById('survey-plant-label').textContent = hireSubtitle(hire);
   renderSurvey(hire);
 }
 
@@ -988,7 +1044,7 @@ function buildReadonlyQuestionCard(q, index, response) {
 function renderHistoryDetailContent(hire) {
   const response = Store.getResponse(hire.id);
   document.getElementById('history-detail-name').textContent = hire.name;
-  document.getElementById('history-detail-plant').textContent = (hire.plant === 'P1' ? 'Plant 1' : 'Plant 2') + ' · ' + cohortLabel(hire.cohortKey);
+  document.getElementById('history-detail-plant').textContent = hireSubtitle(hire);
   const metaLine = response
     ? `Mentor: ${escapeHtml(response.mentorName || '—')} · Completed: ${response.dateCompleted ? new Date(response.dateCompleted).toLocaleDateString() : '—'}`
     : 'No response recorded yet.';
@@ -1100,6 +1156,7 @@ function buildEmployeeSummary(h) {
   const response = Store.getResponse(h.id);
   const lines = [];
   lines.push(h.name + ' — ' + (h.plant === 'P1' ? 'Plant 1' : 'Plant 2'));
+  if (h.dept) lines.push('Department: ' + h.dept);
   lines.push('Cohort: ' + cohortLabel(h.cohortKey) + ' · Status: ' + (STATUS_TEXT[h.status] || 'Not started'));
   if (response) {
     lines.push('Mentor: ' + (response.mentorName || '—') + ' · Completed: ' + (response.dateCompleted ? new Date(response.dateCompleted).toLocaleDateString() : '—'));
@@ -1133,13 +1190,13 @@ function csvEscape(val) {
 }
 
 function buildCsv(hires) {
-  const headers = ['Name', 'Plant', 'Cohort', 'Status', 'Mentor', 'Date Completed'];
+  const headers = ['Name', 'Plant', 'Department', 'Cohort', 'Status', 'Mentor', 'Date Completed'];
   QUESTIONS.forEach((q, i) => { headers.push('Q' + (i + 1) + ' Answer'); headers.push('Q' + (i + 1) + ' Comment'); });
   const rows = [headers];
   hires.forEach(h => {
     const response = Store.getResponse(h.id);
     const row = [
-      h.name, h.plant === 'P1' ? 'Plant 1' : 'Plant 2', cohortLabel(h.cohortKey),
+      h.name, h.plant === 'P1' ? 'Plant 1' : 'Plant 2', h.dept || '', cohortLabel(h.cohortKey),
       STATUS_TEXT[h.status] || 'Not started',
       response ? (response.mentorName || '') : '',
       response && response.dateCompleted ? new Date(response.dateCompleted).toLocaleDateString() : '',
