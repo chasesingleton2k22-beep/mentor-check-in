@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mentor-checkin-v5';
+const CACHE_NAME = 'mentor-checkin-v6';
 
 const CORE_ASSETS = ['./', './index.html', './icon.svg', './manifest.json'];
 

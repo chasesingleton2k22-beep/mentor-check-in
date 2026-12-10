@@ -603,13 +603,31 @@ const BAKED_ROSTERS = [
   ] },
 ];
 
+/* Same person in either name order, ignoring case, commas and middle
+   initials: "Trey Holland" and "HOLLAND, TREY" give the same key. */
+function nameKey(name) {
+  return String(name).toLowerCase().replace(/[^a-z\s]/g, ' ').split(/\s+/)
+    .filter(t => t.length > 1).sort().join(' ');
+}
+
+function hasProgress(h) {
+  if (h.status && h.status !== 'not_started') return true;
+  const r = Store.getResponse(h.id);
+  if (!r) return false;
+  return QUESTIONS.some(q => {
+    const a = r[q.id];
+    return a && ((a.values && a.values.length) || a.value || a.comment);
+  });
+}
+
 function applyBakedRosters(plant) {
   const cohortKey = currentCohortKey();
   let added = 0;
   BAKED_ROSTERS.filter(r => r.plant === plant && !Store.hasSeeded(r.id)).forEach(roster => {
     roster.hires.forEach(h => {
+      const key = nameKey(h.name);
       const existing = Store.getNewHires().find(x =>
-        x.plant === plant && x.cohortKey === cohortKey && x.name.toLowerCase() === h.name.toLowerCase());
+        x.plant === plant && x.cohortKey === cohortKey && nameKey(x.name) === key);
       if (existing) {
         if (!existing.dept) Store.updateNewHire(existing.id, { dept: h.dept });
         return;
@@ -623,6 +641,34 @@ function applyBakedRosters(plant) {
     Store.markSeeded(roster.id);
   });
   return added;
+}
+
+/* Cleans up doubles of baked-roster people only (never touches anyone else).
+   A copy with answers or progress is never deleted; only untouched copies go. */
+function mergeRosterDuplicates(plant) {
+  const roster = [];
+  BAKED_ROSTERS.filter(r => r.plant === plant).forEach(r => r.hires.forEach(h => roster.push(h)));
+  let removed = 0;
+  roster.forEach(rh => {
+    const key = nameKey(rh.name);
+    const cohorts = [...new Set(Store.getNewHires().filter(x => x.plant === plant).map(x => x.cohortKey))];
+    cohorts.forEach(cohortKey => {
+      const group = Store.getNewHires().filter(x =>
+        x.plant === plant && x.cohortKey === cohortKey && nameKey(x.name) === key);
+      if (group.length < 2) return;
+      const worked = group.filter(hasProgress);
+      let keep;
+      if (worked.length > 0) {
+        keep = worked;
+      } else {
+        const exact = group.find(x => x.name.toLowerCase() === rh.name.toLowerCase());
+        keep = [exact || group[0]];
+      }
+      group.filter(x => !keep.includes(x)).forEach(x => { Store.deleteNewHire(x.id); removed++; });
+      if (!keep.some(x => x.dept)) Store.updateNewHire(keep[0].id, { dept: rh.dept });
+    });
+  });
+  return removed;
 }
 
 /* ---------- Plant gate ----------
@@ -676,10 +722,12 @@ function enterPlant(plant) {
   pill.classList.remove('plant-p1', 'plant-p2');
   pill.classList.add('plant-' + plant.toLowerCase());
   const seededCount = applyBakedRosters(plant);
+  const removedCount = mergeRosterDuplicates(plant);
   renderDashboard();
   showScreen('screen-dashboard');
   history.replaceState({ screen: 'screen-dashboard' }, '', location.pathname);
-  if (seededCount > 0) showToast('Added ' + seededCount + ' new hires to ' + plantLabel(plant));
+  if (removedCount > 0) showToast('Removed ' + removedCount + ' duplicate name' + (removedCount === 1 ? '' : 's'));
+  else if (seededCount > 0) showToast('Added ' + seededCount + ' new hires to ' + plantLabel(plant));
 }
 
 document.getElementById('btn-select-p1').addEventListener('click', () => selectPlant('P1'));
